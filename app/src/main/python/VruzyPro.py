@@ -196,7 +196,7 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 <p id="masterMsg" class="s">Data utama menjadi sumber ID pelanggan untuk modul lainnya.</p>
 </details>
 <div class="stats"><div>SPK aktif<b id="suOpen">0</b></div><div>ODP<b id="suOdpCount">0</b></div><div>Insiden aktif<b id="suInc">0</b></div></div>
-<details class="pane" open><summary>EKSTRAKSI OCR DOKUMEN SPK · tinjau hasil sebelum penyimpanan</summary><input type="file" id="suOcrFile" accept="image/*"><div class="row"><button id="suOcrRead">Ekstrak dan tinjau dokumen</button><button id="suOcrSave" disabled>Simpan hasil ekstraksi</button></div><pre id="suOcrResult">Pilih screenshot SPK. Hasil OCR tidak disimpan sebelum kamu menekan tombol Simpan.</pre></details>
+<details class="pane" open><summary>EKSTRAKSI OCR DOKUMEN SPK · tinjau hasil sebelum penyimpanan</summary><input type="file" id="suOcrFile" accept="image/*" multiple><div class="row"><button id="suOcrRead">Ekstrak dan tinjau dokumen</button><button id="suOcrSave" disabled>Simpan hasil ekstraksi</button></div><p class="s">Bisa memilih lebih dari satu screenshot untuk SPK yang sama. Gambar diperkecil di HP sebelum dibaca.</p><div id="suOcrReview"></div><pre id="suOcrResult">Pilih screenshot SPK. Belum ada data yang disimpan sebelum kamu menekan Simpan.</pre><details><summary>Teks OCR mentah (untuk pengecekan)</summary><pre id="suOcrRawText">Belum ada teks.</pre></details></details>
 <details class="pane" open><summary>INTEGRASI ERPRO · sinkronisasi data clipboard</summary><p class="s">Buka ERPRO, salin teks SPK yang tersedia, lalu kembali dan ambil clipboard. Bagian yang tidak bisa disalin tetap memerlukan OCR/aksesibilitas yang diizinkan. Login ERPRO tidak diminta atau disimpan di sini. Password PPPoE disimpan terenkripsi lokal; akses tampil/salin dibatasi admin dan supervisor.</p><div class="row"><button id="erproOpen"> Buka ERPRO</button><button id="erproClip"> Ambil Clipboard</button></div><textarea id="erproText" rows="7" placeholder="Teks SPK yang disalin dari ERPRO akan muncul di sini. Kamu juga bisa tempel manual."></textarea><div class="row"><button id="erproPreview"> Analisis SPK</button><button id="erproSave" disabled> Simpan SPK</button></div><pre id="erproResult">Belum ada data ERPRO yang dianalisis.</pre><p id="erproStatus" class="s">Belum terhubung. Tombol Buka ERPRO hanya membuka aplikasi; sinkronisasi memakai teks yang kamu pilih untuk disalin.</p><div id="erproHistory"></div></details>
 <details class="pane" open><summary>Manajemen teknisi dan akun operator</summary><div class="row"><input id="techName" placeholder="Nama teknisi"><input id="techPhone" placeholder="No. HP"></div><div class="row"><button id="techAdd">Daftarkan teknisi</button></div><div id="techList"></div><hr><div class="row"><input id="userName" placeholder="Username baru"><input id="userPass" type="password" placeholder="Password min. 8 karakter"></div><div class="row"><select id="userRole"><option value="technician">Teknisi</option><option value="supervisor">Supervisor</option><option value="admin">Admin</option></select><select id="userTech"><option value="">Tanpa teknisi</option></select></div><button id="userAdd">Buat akun</button><div id="userList"></div></details>
 <details class="pane" open><summary>Inventaris ODP dan lokasi jaringan</summary><div class="row"><input id="odpId" placeholder="Kode ODP"><input id="odpName" placeholder="Nama ODP"></div><div class="row"><input id="odpArea" placeholder="Area"><input id="odpCap" type="number" placeholder="Kapasitas" value="8"></div><div class="row"><input id="odpLat" type="text" placeholder="Latitude"><input id="odpLon" type="text" placeholder="Longitude"></div><button id="odpAdd">Simpan data ODP</button><div id="odpList"></div>
@@ -404,8 +404,111 @@ await load();await suRefresh();
 $('masterClear').onclick=()=>{['masterCid','masterName','masterPhone','masterArea','masterAddress','masterOdc','masterOdp','masterRouter','masterVlan','masterOnuSn','masterRx','masterLat','masterLon'].forEach(id=>$(id).value='');$('masterStatus').value='UNKNOWN';$('masterPick').value='';masterApplyIds('','','');$('masterMsg').textContent='Form data utama dibersihkan.'};
 
 let suOcrRecords=[];
-$('suOcrRead').onclick=suRun(async()=>{let f=$('suOcrFile').files[0];if(!f)throw Error('Pilih screenshot SPK terlebih dahulu');let r=await fetch('/api/super/ocr_preview',{method:'POST',headers:{'X-RouterManager':'1','X-User-Token':suToken,'Content-Type':'application/octet-stream'},body:f});let d=await r.json();if(!r.ok||d.error)throw Error(d.error||'OCR gagal');suOcrRecords=d.records||[];$('suOcrResult').textContent=JSON.stringify(suOcrRecords,null,2);$('suOcrSave').disabled=!suOcrRecords.length});
-$('suOcrSave').onclick=suRun(async()=>{let d=await suApi('ocr_save',{records:suOcrRecords});$('suOcrResult').textContent='Berhasil menyimpan '+d.saved+' data. Periksa kembali daftar pelanggan.';$('suOcrSave').disabled=true;await load();await suRefresh()});
+let suOcrRaw='';
+const suNL=String.fromCharCode(10);
+const suFields=[['id','ID pelanggan / SPK'],['name','Nama pelanggan'],['phone','No. HP'],['address','Alamat'],['area','Area'],['note','Catatan']];
+function suOcrRender(){
+  const box=$('suOcrReview');
+  box.textContent='';
+  if(!suOcrRecords.length){
+    const p=document.createElement('p');
+    p.className='s';
+    p.textContent='Belum ada data SPK yang terbaca. Periksa teks mentah di bawah. Data tidak disimpan sebelum kamu menekan Simpan.';
+    box.appendChild(p);
+    return;
+  }
+  suOcrRecords.forEach(function(r,i){
+    const card=document.createElement('div');
+    card.style.cssText='border:1px solid #888;border-radius:12px;padding:10px;margin:10px 0';
+    const h=document.createElement('h4');
+    h.textContent='Data '+(i+1)+(r.detail?' - Data Pelanggan':' - SPK');
+    card.appendChild(h);
+    suFields.forEach(function(f){
+      const lab=document.createElement('label');
+      lab.textContent=f[1];
+      const inp=document.createElement('input');
+      inp.dataset.idx=String(i);
+      inp.dataset.field=f[0];
+      inp.value=String(r[f[0]]||'');
+      inp.style.width='100%';
+      lab.appendChild(inp);
+      card.appendChild(lab);
+    });
+    box.appendChild(card);
+  });
+}
+async function suShrinkImage(f){
+  if(f.type && f.type.indexOf('image/')!==0) throw Error(f.name+' bukan file gambar');
+  const bmp=await createImageBitmap(f);
+  const scale=Math.min(1,1800/Math.max(bmp.width,bmp.height));
+  const c=document.createElement('canvas');
+  c.width=Math.max(1,Math.round(bmp.width*scale));
+  c.height=Math.max(1,Math.round(bmp.height*scale));
+  c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);
+  if(bmp.close) bmp.close();
+  const blob=await new Promise(function(res){c.toBlob(res,'image/jpeg',0.92)});
+  if(!blob) throw Error('gambar tidak dapat dikonversi');
+  return blob;
+}
+async function suOcrPreviewFile(f){
+  const blob=await suShrinkImage(f);
+  const r=await fetch('/api/super/ocr_preview',{method:'POST',headers:{'X-RouterManager':'1','X-User-Token':suToken,'Content-Type':'application/octet-stream'},body:blob});
+  let d={};
+  try{d=await r.json();}catch(e){throw Error('respons server tidak valid (HTTP '+r.status+')');}
+  if(!r.ok||d.error) throw Error(d.error||('OCR gagal (HTTP '+r.status+')'));
+  return d;
+}
+$('suOcrRead').onclick=suRun(async()=>{
+  const list=[...($('suOcrFile').files||[])];
+  if(!list.length) throw Error('Pilih satu atau lebih screenshot SPK terlebih dahulu');
+  if(list.length>10) throw Error('Maksimal 10 screenshot dalam satu proses');
+  let all=[], rawParts=[], problems=[];
+  for(let n=0;n<list.length;n++){
+    const f=list[n];
+    $('suOcrResult').textContent='Membaca '+(n+1)+' dari '+list.length+': '+f.name+' ...';
+    try{
+      const d=await suOcrPreviewFile(f);
+      rawParts.push('--- '+f.name+' ---'+suNL+(d.raw_text||'(tidak ada teks)'));
+      if(d.warning) problems.push(f.name+': '+d.warning);
+      all=all.concat(d.records||[]);
+    }catch(e){
+      problems.push(f.name+': '+e.message);
+    }
+  }
+  const seen={};
+  let dup=0;
+  suOcrRecords=all.filter(function(r){
+    const k=String(r.id||'').trim()+'|'+String(r.name||'').trim().toUpperCase();
+    if(seen[k]){dup++;return false;}
+    seen[k]=true;
+    return true;
+  });
+  suOcrRaw=rawParts.join(suNL+suNL);
+  $('suOcrRawText').textContent=suOcrRaw||'Belum ada teks yang terbaca.';
+  suOcrRender();
+  const lines=[suOcrRecords.length+' data siap ditinjau.'];
+  if(dup) lines.push(dup+' data duplikat di dalam pilihan ini sudah digabung.');
+  if(problems.length) lines.push('Perlu dicek:'+suNL+'- '+problems.join(suNL+'- '));
+  lines.push('Belum ada yang tersimpan. Periksa isian, lalu tekan Simpan.');
+  $('suOcrResult').textContent=lines.join(suNL);
+  $('suOcrSave').disabled=!suOcrRecords.length;
+});
+$('suOcrSave').onclick=suRun(async()=>{
+  if(!suOcrRecords.length) throw Error('Belum ada data hasil baca untuk disimpan');
+  const recs=suOcrRecords.map(function(r){return Object.assign({},r);});
+  document.querySelectorAll('#suOcrReview input').forEach(function(el){
+    const i=Number(el.dataset.idx);
+    recs[i][el.dataset.field]=el.value.trim();
+  });
+  const d=await suApi('ocr_save',{records:recs});
+  const lines=['Tersimpan: '+(d.saved||0)+' data.'];
+  (d.results||[]).forEach(function(x){lines.push('- '+x.name+' ('+x.id+'): '+x.action);});
+  (d.skipped||[]).forEach(function(x){lines.push('- Data '+x.no+' dilewati: '+x.reason);});
+  $('suOcrResult').textContent=lines.join(suNL);
+  $('suOcrSave').disabled=(d.saved||0)>0;
+  await load();
+  await suRefresh();
+});
 let erproParsed=null;
 $('erproOpen').onclick=suRun(async()=>{let d=await api('/api/erpro');$('erproStatus').textContent=d.message||'Perintah membuka ERPRO dikirim.'});
 $('erproClip').onclick=suRun(async()=>{try{if(!navigator.clipboard?.readText)throw Error('Clipboard browser tidak tersedia. Tempel teks secara manual ke kotak.');let t=await navigator.clipboard.readText();if(!t.trim())throw Error('Clipboard kosong. Salin teks SPK di ERPRO dahulu.');$('erproText').value=t;$('erproStatus').textContent='Clipboard berhasil dibaca. Tekan Analisis SPK untuk memeriksa hasil.'}catch(e){$('erproStatus').textContent=e.message+' Jika izin clipboard ditolak, gunakan Tempel manual.'}});
@@ -852,35 +955,30 @@ MONTHS = {'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'mei': 5, 'jun': 6, 'jul': 7,
 def ocr_lines(image):
     if os.environ.get('VRUZY_ANDROID') != '1':
         raise ValueError('OCR screenshot saat ini khusus aplikasi Android')
-
     try:
         from java import jclass
         bridge = jclass('com.vruzypro.app.AndroidOcrBridge')
-        result = bridge.recognize(image)
-        data = json.loads(str(result))
+        data = json.loads(str(bridge.recognize(image)))
     except Exception as e:
         raise ValueError('OCR Android gagal: ' + str(e)[:220])
-
+    if not isinstance(data, dict):
+        raise ValueError('Hasil OCR Android tidak valid')
+    if data.get('error'):
+        raise ValueError('OCR Android gagal: ' + str(data.get('error'))[:220])
     try:
         width = int(data.get('width') or 0)
         words = []
         for item in data.get('words') or []:
             text = str(item.get('text') or '').strip()
             if text:
-                words.append((
-                    float(item.get('x') or 0),
-                    float(item.get('y') or 0),
-                    text
-                ))
+                # Urutan wajib (y, x, teks): to_rows() dan filter kolom membaca tuple dengan urutan ini.
+                words.append((float(item.get('y') or 0), float(item.get('x') or 0), text))
     except (TypeError, ValueError, AttributeError):
         raise ValueError('Hasil OCR Android tidak valid')
-
     if width <= 0:
         raise ValueError('Ukuran gambar tidak terbaca')
     if not words:
-        raise ValueError(
-            'Teks tidak terbaca. Gunakan screenshot asli yang jelas dan tidak terpotong.'
-        )
+        raise ValueError('Teks tidak terbaca. Gunakan screenshot asli yang jelas dan tidak terpotong.')
     return width, words
 
 
@@ -2712,14 +2810,22 @@ def super_route_post(self,path):
         if not sess:return self.send_data({'error':'Login Super diperlukan'},401)
         raw=self.body(5_000_000)
         if not raw:raise ValueError('File gambar kosong')
-        width,words=ocr_lines(raw); full=to_rows(width,words)
-        if any('Data Pelanggan' in join(ws) for _,ws in full):
-            records=[parse_detail(width,full)]
-        else:
-            rows=to_rows(width,[w for w in words if w[1]>width*0.12])
-            records=parse_spk(width,[(y,' '.join(t for _,t in ws)) for y,ws in rows])
-        if not records:raise ValueError('Data SPK tidak terbaca. Coba screenshot yang lebih jelas atau gunakan input manual.')
-        return self.send_data({'records':records,'count':len(records)})
+        width,words=ocr_lines(raw)
+        full=to_rows(width,words)
+        raw_text='\n'.join(join(ws) for _,ws in full)
+        records=[]
+        warning=''
+        try:
+            if any('Data Pelanggan' in join(ws) for _,ws in full):
+                records=[parse_detail(width,full)]
+            else:
+                rows=to_rows(width,[w for w in words if w[1]>width*0.12])
+                records=parse_spk(width,[(y,' '.join(t for _,t in ws)) for y,ws in rows])
+        except ValueError as e:
+            warning=str(e)
+        if not records and not warning:
+            warning='Data SPK belum terbaca. Periksa teks mentah lalu isi data secara manual.'
+        return self.send_data({'records':records,'count':len(records),'raw_text':raw_text[:20000],'warning':warning,'word_count':len(words)})
     if path == '/api/super/setup':
         return super_create_first_admin(self)
     x=super_json(self)
@@ -2738,14 +2844,44 @@ def super_route_post(self,path):
         if role not in ('admin','supervisor'):return self.send_data({'error':'Hanya admin/supervisor yang dapat menyimpan hasil OCR'},403)
         records=x.get('records')
         if not isinstance(records,list) or not records:raise ValueError('Tidak ada hasil OCR untuk disimpan')
+        if len(records)>50:raise ValueError('Maksimal 50 data SPK dalam satu penyimpanan')
         saved=0
-        for rec in records:
-            if not isinstance(rec,dict) or not str(rec.get('id','')).strip() or not str(rec.get('name','')).strip():continue
-            if 'detail' in rec:save_detail(rec)
-            else:save_spk([rec])
-            saved+=1
-        with connect() as db:super_audit(db,username,'OCR_SAVE',str(saved)+' record')
-        return self.send_data({'ok':True,'saved':saved})
+        skipped=[]
+        results=[]
+        seen=set()
+        for no,rec in enumerate(records,1):
+            if not isinstance(rec,dict):
+                skipped.append({'no':no,'reason':'format data tidak valid'})
+                continue
+            clean={'id':'','name':'','phone':'','address':'','area':'','note':'','detail':'','status':None,'odc':'','odp':'','onu_raw':'','updated_at':''}
+            for k in ('id','name','phone','address','area','note','detail','odc','odp','onu_raw','updated_at'):
+                clean[k]=str(rec.get(k) or '').strip()
+            clean['status']=str(rec.get('status') or '').strip() or None
+            cid=clean['id']
+            name=clean['name']
+            if not cid or not name:
+                skipped.append({'no':no,'reason':'ID pelanggan/SPK atau nama kosong'})
+                continue
+            key=(cid,name.upper())
+            if key in seen:
+                skipped.append({'no':no,'reason':'duplikat dalam daftar ini'})
+                continue
+            seen.add(key)
+            is_detail='detail' in rec
+            try:
+                with connect() as db:
+                    existed=db.execute('SELECT 1 FROM customers WHERE id=?',(cid,)).fetchone() is not None
+                if is_detail:
+                    save_detail(clean)
+                else:
+                    save_spk([clean])
+                saved+=1
+                results.append({'no':no,'id':clean['id'],'name':name,'action':'diperbarui' if existed else 'baru'})
+            except Exception as e:
+                skipped.append({'no':no,'reason':'gagal disimpan: '+str(e)[:160]})
+        with connect() as db:
+            super_audit(db,username,'OCR_SAVE',str(saved)+' record')
+        return self.send_data({'ok':saved>0,'saved':saved,'results':results,'skipped':skipped})
     if path == '/api/super/technicians':
         if role!='admin':return self.send_data({'error':'Hanya admin yang dapat menambah teknisi'},403)
         name=str(x.get('name','')).strip()
