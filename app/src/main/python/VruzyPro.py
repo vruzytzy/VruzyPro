@@ -2879,8 +2879,20 @@ def super_route_post(self,path):
     if path == '/api/super/ocr_preview':
         sess=super_user(self)
         if not sess:return self.send_data({'error':'Login Super diperlukan'},401)
-        raw=self.body(5_000_000)
-        if not raw:raise ValueError('File gambar kosong')
+        length = self.headers.get('Content-Length')
+        if not length:
+            raise ValueError('Ukuran upload gambar tidak diterima oleh server')
+        try:
+            size = int(length)
+        except (TypeError, ValueError):
+            raise ValueError('Ukuran upload gambar tidak valid')
+        if size <= 0:
+            raise ValueError('File gambar kosong')
+        if size > 5_000_000:
+            raise ValueError('Gambar melebihi batas 5 MB')
+        raw = self.rfile.read(size)
+        if len(raw) != size:
+            raise ValueError('Upload gambar tidak lengkap')
         width,words=ocr_lines(raw)
         full=to_rows(width,words)
         raw_text='\n'.join(join(ws) for _,ws in full)
