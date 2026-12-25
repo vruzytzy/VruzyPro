@@ -12,7 +12,17 @@ import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import java.net.Socket
 
-class MainActivity : Activity() {
+class MainActivity : Activity() {private fun requestAppPermissions() {
+    val perms = mutableListOf(android.Manifest.permission.ACCESS_FINE_LOCATION)
+    if (android.os.Build.VERSION.SDK_INT >= 33) {
+        perms.add("android.permission.NEARBY_WIFI_DEVICES")
+        perms.add(android.Manifest.permission.POST_NOTIFICATIONS)
+    }
+    val missing = perms.filter {
+        checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+    if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 1001)
+}
 
     private lateinit var webView: WebView
     private lateinit var status: TextView
@@ -54,6 +64,9 @@ class MainActivity : Activity() {
             webView,
             LinearLayout.LayoutParams(-1, -1)
         )
+
+WifiBridge.init(this)
+requestAppPermissions()
 
         setContentView(layout)
 
