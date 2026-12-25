@@ -439,18 +439,37 @@ function suOcrRender(){
     box.appendChild(card);
   });
 }
-async function suShrinkImage(f){
-  if(f.type && f.type.indexOf('image/')!==0) throw Error(f.name+' bukan file gambar');
-  const bmp=await createImageBitmap(f);
-  const scale=Math.min(1,1800/Math.max(bmp.width,bmp.height));
-  const c=document.createElement('canvas');
-  c.width=Math.max(1,Math.round(bmp.width*scale));
-  c.height=Math.max(1,Math.round(bmp.height*scale));
-  c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);
-  if(bmp.close) bmp.close();
-  const blob=await new Promise(function(res){c.toBlob(res,'image/jpeg',0.92)});
-  if(!blob) throw Error('gambar tidak dapat dikonversi');
-  return blob;
+function suShrinkImage(f){
+  return new Promise(function(resolve,reject){
+    if(!f||!f.type||f.type.indexOf('image/')!==0){
+      return reject(new Error(f.name+' bukan file gambar'));
+    }
+    var reader=new FileReader();
+    reader.onerror=function(){reject(new Error('Gagal membaca file: '+f.name));};
+    reader.onload=function(ev){
+      var img=new Image();
+      img.onerror=function(){reject(new Error('Gambar tidak dapat dibuka: '+f.name));};
+      img.onload=function(){
+        try{
+          var MAX=1800;
+          var scale=Math.min(1,MAX/Math.max(img.width||1,img.height||1));
+          var w=Math.max(1,Math.round((img.width||1)*scale));
+          var h=Math.max(1,Math.round((img.height||1)*scale));
+          var c=document.createElement('canvas');
+          c.width=w; c.height=h;
+          var ctx=c.getContext('2d');
+          if(!ctx) return reject(new Error('Canvas tidak didukung di perangkat ini'));
+          ctx.drawImage(img,0,0,w,h);
+          c.toBlob(function(blob){
+            if(!blob) return reject(new Error('Gambar tidak dapat dikonversi'));
+            resolve(blob);
+          },'image/jpeg',0.88);
+        }catch(e){reject(e);}
+      };
+      img.src=ev.target.result;
+    };
+    reader.readAsDataURL(f);
+  });
 }
 async function suOcrPreviewFile(f){
   const blob=await suShrinkImage(f);
@@ -2041,6 +2060,8 @@ class Handler(BaseHTTPRequestHandler):
                 odps=[dict(r) for r in db.execute('SELECT id,name,area,capacity,odc_id FROM odps WHERE odc_id=? ORDER BY id',(odc,))]
             return self.send_data({'odc':odc,'mapping':dict(mapping) if mapping else None,'odps':odps})
         if path == '/api/auto':
+            if os.environ.get('VRUZY_ANDROID') == '1':
+                return self.send_data({'active': False, 'message': 'Import otomatis tidak tersedia di aplikasi Android. Gunakan menu OCR untuk membaca screenshot SPK.'})
             return self.send_data({**AUTO, 'active': any(os.path.isdir(d) for d in SHOT_DIRS)})
         if path == '/api/scan':
             return self.send_data(scan_gateways())

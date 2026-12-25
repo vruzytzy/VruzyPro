@@ -75,7 +75,24 @@ class MainActivity : Activity() {
         webView.visibility = View.GONE
         webView.settings.javaScriptEnabled = true
         webView.settings.domStorageEnabled = true
-        webView.webViewClient = WebViewClient()
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: android.webkit.WebResourceRequest?): Boolean {
+                val url = request?.url?.toString() ?: return false
+                val external = listOf("https://wa.me", "http://wa.me",
+                    "whatsapp://", "tel:", "mailto:", "https://maps.",
+                    "https://www.google.com/maps", "market://", "intent://")
+                if (external.any { url.startsWith(it) }) {
+                    try {
+                        val i = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(i)
+                    } catch (_: Exception) {}
+                    return true
+                }
+                if (url.startsWith("http://127.0.0.1")) return false
+                return true
+            }
+        }
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(
@@ -90,13 +107,10 @@ class MainActivity : Activity() {
                     return false
                 }
 
-                val intent = try {
-                    params?.createIntent()
-                } catch (_: Exception) {
-                    null
-                } ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "*/*"
+                    type = "image/*"
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                 }
 
                 return try {
