@@ -109,10 +109,11 @@ class MainActivity : Activity() {
                     return false
                 }
 
-                val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "image/*"
                     putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
 
                 return try {
@@ -210,8 +211,15 @@ class MainActivity : Activity() {
         val callback = fileUploadCallback
         fileUploadCallback = null
 
-        val uris = if (resultCode == Activity.RESULT_OK) {
-            WebChromeClient.FileChooserParams.parseResult(resultCode, data)
+        val uris: Array<Uri>? = if (resultCode == Activity.RESULT_OK) {
+            val clip = data?.clipData
+            when {
+                clip != null -> Array(clip.itemCount) { i ->
+                    clip.getItemAt(i).uri
+                }
+                data?.data != null -> arrayOf(data.data!!)
+                else -> null
+            }
         } else {
             null
         }
