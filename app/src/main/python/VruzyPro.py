@@ -2363,7 +2363,7 @@ def super_init():
         db.execute("CREATE INDEX IF NOT EXISTS idx_work_status ON work_orders(status,created_at)")
         db.execute("CREATE INDEX IF NOT EXISTS idx_incidents_odp ON incidents(odp_id,status)")
         count=db.execute('SELECT COUNT(*) FROM super_users').fetchone()[0]
-    if count == 0:
+    if count == 0 and os.environ.get('VRUZY_ANDROID') != '1':
         print('\n=== SETUP AKUN SUPER ADMIN ===')
         import getpass
         username=input('Username admin [admin]: ').strip() or 'admin'
