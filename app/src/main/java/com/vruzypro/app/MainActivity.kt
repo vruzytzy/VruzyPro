@@ -1,54 +1,74 @@
 package com.vruzypro.app
 
+import android.Manifest
 import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
 import android.view.View
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.TextView
 import android.widget.LinearLayout
-import android.graphics.Color
+import android.widget.TextView
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import java.net.Socket
 
-class MainActivity : Activity() {private fun requestAppPermissions() {
-    val perms = mutableListOf(android.Manifest.permission.ACCESS_FINE_LOCATION)
-    if (android.os.Build.VERSION.SDK_INT >= 33) {
-        perms.add("android.permission.NEARBY_WIFI_DEVICES")
-        perms.add(android.Manifest.permission.POST_NOTIFICATIONS)
-    }
-    val missing = perms.filter {
-        checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED
-    }
-    if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 1001)
-}
+class MainActivity : Activity() {
 
     private lateinit var webView: WebView
     private lateinit var status: TextView
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        if (android.os.Build.VERSION.SDK_INT >= 23) {
-            val perms = mutableListOf(
-                android.Manifest.permission.ACCESS_FINE_LOCATION
-            )
-            if (android.os.Build.VERSION.SDK_INT >= 33) {
-                perms.add("android.permission.NEARBY_WIFI_DEVICES")
-            }
-            requestPermissions(perms.toTypedArray(), 1001)
+    private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
+
+    private val FILE_PICKER_REQUEST_CODE = 7201
+    private val PERMISSION_REQUEST_CODE = 1001
+
+    private fun requestAppPermissions() {
+        if (Build.VERSION.SDK_INT < 23) return
+
+        val permissions = mutableListOf(
+            Manifest.permission.ACCESS_FINE_LOCATION
+        )
+
+        if (Build.VERSION.SDK_INT >= 33) {
+            permissions.add("android.permission.NEARBY_WIFI_DEVICES")
+            permissions.add("android.permission.POST_NOTIFICATIONS")
         }
 
+        val missing = permissions.filter {
+            checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+        }
 
-        val layout = LinearLayout(this)
-        layout.orientation = LinearLayout.VERTICAL
-        layout.setBackgroundColor(Color.WHITE)
+        if (missing.isNotEmpty()) {
+            requestPermissions(
+                missing.toTypedArray(),
+                PERMISSION_REQUEST_CODE
+            )
+        }
+    }
 
-        status = TextView(this)
-        status.text = "Menyiapkan VruzyPro..."
-        status.textSize = 18f
-        status.setTextColor(Color.BLACK)
-        status.gravity = android.view.Gravity.CENTER
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.WHITE)
+        }
+
+        status = TextView(this).apply {
+            text = "Menyiapkan VruzyPro..."
+            textSize = 18f
+            setTextColor(Color.BLACK)
+            gravity = Gravity.CENTER
+        }
 
         webView = WebView(this)
         webView.visibility = View.GONE
@@ -56,40 +76,90 @@ class MainActivity : Activity() {private fun requestAppPermissions() {
         webView.settings.domStorageEnabled = true
         webView.webViewClient = WebViewClient()
 
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                view: WebView?,
+                callback: ValueCallback<Array<Uri>>?,
+                params: WebChromeClient.FileChooserParams?
+            ): Boolean {
+                this@MainActivity.fileUploadCallback?.onReceiveValue(null)
+                this@MainActivity.fileUploadCallback = callback
+
+                if (callback == null) {
+                    return false
+                }
+
+                val intent = try {
+                    params?.createIntent()
+                } catch (_: Exception) {
+                    null
+                } ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                }
+
+                return try {
+                    this@MainActivity.startActivityForResult(
+                        intent,
+                        FILE_PICKER_REQUEST_CODE
+                    )
+                    true
+                } catch (_: ActivityNotFoundException) {
+                    this@MainActivity.fileUploadCallback?.onReceiveValue(null)
+                    this@MainActivity.fileUploadCallback = null
+                    false
+                }
+            }
+        }
+
         layout.addView(
             status,
-            LinearLayout.LayoutParams(-1, -1)
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT
+            )
         )
+
         layout.addView(
             webView,
-            LinearLayout.LayoutParams(-1, -1)
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT
+            )
         )
 
-WifiBridge.init(this)
-requestAppPermissions()
-
+        WifiBridge.init(this)
         setContentView(layout)
+        requestAppPermissions()
 
         Thread {
             try {
                 if (!Python.isStarted()) {
-                    Python.start(AndroidPlatform(this))
+                    Python.start(AndroidPlatform(this@MainActivity))
                 }
 
-                val py = Python.getInstance()
-                py.getModule("android_app")
-                    .callAttr("start", filesDir.absolutePath, applicationContext)
+                Python.getInstance()
+                    .getModule("android_app")
+                    .callAttr(
+                        "start",
+                        filesDir.absolutePath,
+                        applicationContext
+                    )
 
                 var ready = false
-                repeat(40) {
+                var attempts = 0
+
+                while (!ready && attempts < 40) {
+                    attempts++
+
                     try {
                         Socket("127.0.0.1", 8765).use {
-                            ready = true
+                            // Berhasil tersambung ke server lokal.
                         }
+                        ready = true
                     } catch (_: Exception) {
                         Thread.sleep(500)
                     }
-                    if (ready) return@repeat
                 }
 
                 runOnUiThread {
@@ -98,10 +168,10 @@ requestAppPermissions()
                         webView.visibility = View.VISIBLE
                         webView.loadUrl("http://127.0.0.1:8765")
                     } else {
-                        status.text = "Server VruzyPro belum siap. Silakan tutup dan buka ulang aplikasi."
+                        status.text =
+                            "Server VruzyPro belum siap. Silakan tutup dan buka ulang aplikasi."
                     }
                 }
-
             } catch (e: Exception) {
                 runOnUiThread {
                     status.text = "Gagal menjalankan VruzyPro:\n${e.message}"
@@ -110,6 +180,35 @@ requestAppPermissions()
         }.start()
     }
 
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?
+    ) {
+        super.onActivityResult(requestCode, resultCode, data)
+
+        if (requestCode != FILE_PICKER_REQUEST_CODE) return
+
+        val callback = fileUploadCallback
+        fileUploadCallback = null
+
+        val uris = if (resultCode == Activity.RESULT_OK) {
+            WebChromeClient.FileChooserParams.parseResult(resultCode, data)
+        } else {
+            null
+        }
+
+        callback?.onReceiveValue(uris)
+    }
+
+    override fun onDestroy() {
+        fileUploadCallback?.onReceiveValue(null)
+        fileUploadCallback = null
+        super.onDestroy()
+    }
+
+    @Suppress("DEPRECATION")
     override fun onBackPressed() {
         if (::webView.isInitialized && webView.canGoBack()) {
             webView.goBack()
