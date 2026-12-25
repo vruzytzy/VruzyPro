@@ -19,6 +19,16 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (android.os.Build.VERSION.SDK_INT >= 23) {
+            val perms = mutableListOf(
+                android.Manifest.permission.ACCESS_FINE_LOCATION
+            )
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                perms.add("android.permission.NEARBY_WIFI_DEVICES")
+            }
+            requestPermissions(perms.toTypedArray(), 1001)
+        }
+
 
         val layout = LinearLayout(this)
         layout.orientation = LinearLayout.VERTICAL
@@ -55,7 +65,7 @@ class MainActivity : Activity() {
 
                 val py = Python.getInstance()
                 py.getModule("android_app")
-                    .callAttr("start", filesDir.absolutePath)
+                    .callAttr("start", filesDir.absolutePath, applicationContext)
 
                 var ready = false
                 repeat(40) {

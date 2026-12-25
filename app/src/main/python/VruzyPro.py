@@ -1240,10 +1240,35 @@ def parse_android_wifi_qr(payload):
     if security not in ('NOPASS','UNKNOWN') and not password: raise ValueError('Password tidak ditemukan di QR')
     return ssid,security,password
 
+
+
+def netmon_android_wifi_info():
+    try:
+        from java import jclass
+        context = globals().get('ANDROID_CONTEXT')
+        if context is None:
+            return None
+        bridge = jclass('com.vruzypro.app.WifiBridge')
+        return json.loads(str(bridge.connectionInfo(context)))
+    except Exception:
+        return None
+
+
+def netmon_android_wifi_scan():
+    try:
+        from java import jclass
+        context = globals().get('ANDROID_CONTEXT')
+        if context is None:
+            return None
+        bridge = jclass('com.vruzypro.app.WifiBridge')
+        return json.loads(str(bridge.scanResults(context)))
+    except Exception:
+        return None
+
 def netmon_info_data():
     local=netmon_local_ip()
     gw=netmon_gateway()
-    wifi=netmon_json_command('termux-wifi-connectioninfo')
+    wifi=netmon_android_wifi_info()
     public=''
     try:
         with urlopen('https://api.ipify.org',timeout=3) as response:
@@ -1438,7 +1463,7 @@ def netmon_dhcp_data():
 
 
 def netmon_wifi_info():
-    data = netmon_json_command('termux-wifi-connectioninfo')
+    data = netmon_android_wifi_info()
     return data if isinstance(data, dict) else None
 
 
@@ -1579,7 +1604,7 @@ def netmon_analyze(action, x):
         if not wifi: raise ValueError('Data Wi-Fi perlu Termux:API, izin yang sesuai, dan koneksi Wi-Fi aktif.')
         data=wifi; summary=f'SSID {wifi.get("ssid") or "—"} · RSSI {wifi.get("rssi", "—")} dBm.'
     elif action == 'wifi_channel':
-        scans=netmon_json_command('termux-wifi-scaninfo')
+        scans=netmon_android_wifi_scan()
         if not isinstance(scans,list): raise ValueError('Wi-Fi scan memerlukan Termux:API dan izin Android.')
         counts={}; items=[]
         for row in scans:
@@ -1851,7 +1876,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/netmon/info':
             return self.send_data(netmon_info_data())
         if path == '/api/netmon/wifi-scan':
-            data=netmon_json_command('termux-wifi-scaninfo')
+            data=netmon_android_wifi_scan()
             if not isinstance(data,list):
                 return self.send_data({'error':'Wi-Fi scan tidak tersedia. Pasang Termux:API, aktifkan Wi-Fi, dan izinkan akses lokasi.'},503)
             items=[]
