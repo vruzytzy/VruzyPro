@@ -35,7 +35,8 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT < 23) return
 
         val permissions = mutableListOf(
-            Manifest.permission.ACCESS_FINE_LOCATION
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION
         )
 
         if (Build.VERSION.SDK_INT >= 33) {

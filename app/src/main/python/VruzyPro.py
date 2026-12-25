@@ -180,7 +180,7 @@ dialog::backdrop{background:rgba(0,0,0,.55)}
 <section id="super" hidden>
 <h3>Manajemen Jaringan dan Pelanggan</h3><p class="s">Operasional ISP · ODP · ONU · Teknisi · Insiden · Peta · Laporan</p>
 <div class="row"><button id="suRefresh">↻ Refresh</button><button id="suLogout">Keluar akun Super</button></div>
-<div id="suLogin" class="pane"><h3>Autentikasi operator</h3><input id="suUser" placeholder="Username" autocomplete="username"><input id="suPass" type="password" placeholder="Password" autocomplete="current-password"><button id="suLoginBtn">Login</button><p id="suLoginMsg" class="s"></p></div>
+<div id="suLogin" class="pane"><h3>Autentikasi operator</h3><input id="suUser" placeholder="Username" autocomplete="username"><input id="suPass" type="password" placeholder="Password" autocomplete="current-password"><button id="suLoginBtn">Login</button><p id="suLoginMsg" class="s"></p><div id="suFirstSetup" hidden><hr><h3>Buat admin pertama kali</h3><p class="s">Hanya tersedia jika belum ada akun admin. Data aplikasi tidak dihapus.</p><input id="suNewUser" placeholder="Username admin" autocomplete="username"><input id="suNewPass" type="password" placeholder="Password baru (min. 8 karakter)" autocomplete="new-password"><input id="suNewPass2" type="password" placeholder="Ulangi password baru" autocomplete="new-password"><button id="suCreateAdminBtn" type="button">Buat admin</button><p id="suSetupMsg" class="s"></p></div></div>
 <div id="suApp" hidden>
 <details class="pane" open><summary>PROFIL UTAMA PELANGGAN · satu sumber data untuk seluruh modul</summary>
 <p class="s">Pilih pelanggan lama atau isi pelanggan baru. Setelah disimpan, ID pelanggan akan otomatis dipakai pada ONU, koordinat, SPK, dan modul terkait.</p>
@@ -366,8 +366,9 @@ const suHeaders=()=>({'Content-Type':'application/json','X-User-Token':suToken,'
 async function suApi(path,body){let r=await fetch('/api/super/'+path,{method:body?'POST':'GET',headers:suHeaders(),body:body?JSON.stringify(body):undefined});let d=await r.json();if(!r.ok||d.error)throw Error(d.error||'Permintaan gagal');return d}
 const suRun=fn=>async(...args)=>{try{await fn(...args)}catch(e){alert(e.message)}};
 function suAuth(){let ok=!!suToken;$('suLogin').hidden=ok;$('suApp').hidden=!ok}
-async function superInit(){suAuth();if(suToken){try{await suRefresh()}catch(e){suToken='';sessionStorage.removeItem('suToken');suAuth();$('suLoginMsg').textContent=e.message}}}
+async function superInit(){suAuth();if(suToken){try{await suRefresh()}catch(e){suToken='';sessionStorage.removeItem('suToken');suAuth();$('suLoginMsg').textContent=e.message}}try{let r=await fetch('/api/super/setup_status',{headers:{'X-RouterManager':'1'}});let d=await r.json();if(!r.ok)throw Error(d.error||'Status admin tidak tersedia');$('suFirstSetup').hidden=!d.setup_needed;if(d.setup_needed)$('suLoginMsg').textContent='Belum ada akun admin. Buat akun pertama di bawah.'}catch(e){$('suLoginMsg').textContent='Status admin tidak bisa diperiksa: '+e.message}}
 $('suLoginBtn').onclick=suRun(async()=>{let d=await suApi('login',{username:$('suUser').value,password:$('suPass').value});suToken=d.token;suRole=d.role;sessionStorage.setItem('suToken',suToken);sessionStorage.setItem('suRole',suRole);$('suLoginMsg').textContent='Login berhasil · '+d.role;suAuth();await suRefresh()});
+$('suCreateAdminBtn').onclick=suRun(async()=>{let username=$('suNewUser').value.trim(),password=$('suNewPass').value,password2=$('suNewPass2').value;if(password!==password2)throw Error('Konfirmasi password tidak sama');let r=await fetch('/api/super/setup',{method:'POST',headers:{'Content-Type':'application/json','X-RouterManager':'1'},body:JSON.stringify({username,password,password_confirm:password2})});let d=await r.json();if(!r.ok||d.error)throw Error(d.error||'Pembuatan admin gagal');$('suUser').value=username;$('suPass').value='';$('suNewPass').value='';$('suNewPass2').value='';$('suFirstSetup').hidden=true;$('suLoginMsg').textContent='Admin berhasil dibuat. Silakan login dengan password baru.';alert('Admin berhasil dibuat. Silakan login.');});
 $('suLogout').onclick=()=>{suToken='';suRole='';sessionStorage.removeItem('suToken');sessionStorage.removeItem('suRole');suAuth()};
 $('suRefresh').onclick=suRun(suRefresh);
 let masterActive='';
@@ -796,24 +797,29 @@ def run(cmd):
 
 def phone_ips():
     ips = []
-    try:  # opsional: butuh paket termux-api + aplikasi Termux:API
-        ips.append(json.loads(run(['termux-wifi-connectioninfo'])).get('ip', ''))
-    except (ValueError, AttributeError):
-        pass
-    try:  # IP dari jalur internet yang sedang aktif (tidak mengirim data)
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(('8.8.8.8', 80))
-            ips.append(s.getsockname()[0])
+
+    if os.environ.get('VRUZY_ANDROID') == '1':
+        info = netmon_android_wifi_info() or {}
+        if info.get('ip'):
+            ips.append(info['ip'])
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(('8.8.8.8', 80))
+            ips.append(sock.getsockname()[0])
     except OSError:
         pass
+
     valid = []
     for ip in ips:
         try:
             if ipaddress.ip_address(ip).is_private and ip != '0.0.0.0':
-                valid.append(ip)
+                if ip not in valid:
+                    valid.append(ip)
         except ValueError:
             pass
-    return list(dict.fromkeys(valid))
+    return valid
+
 
 
 def web_url(ip):
@@ -844,25 +850,39 @@ MONTHS = {'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'mei': 5, 'jun': 6, 'jul': 7,
 
 
 def ocr_lines(image):
+    if os.environ.get('VRUZY_ANDROID') != '1':
+        raise ValueError('OCR screenshot saat ini khusus aplikasi Android')
+
     try:
-        p = subprocess.run(['tesseract', 'stdin', 'stdout', '--psm', '4', 'tsv'],
-                           input=image, capture_output=True, timeout=90)
-    except FileNotFoundError:
-        raise ValueError('Tesseract belum terpasang. Jalankan: pkg install tesseract')
-    except subprocess.TimeoutExpired:
-        raise ValueError('Pembacaan gambar terlalu lama')
-    if p.returncode:
-        raise ValueError('Gambar tidak bisa dibaca')
-    width, words = 0, []
-    for row in p.stdout.decode('utf-8', 'replace').splitlines()[1:]:
-        c = row.split('\t')
-        if len(c) < 12:
-            continue
-        if c[0] == '1':
-            width = int(c[8])
-        elif c[0] == '5' and c[11].strip():
-            words.append((int(c[7]) + int(c[9]) / 2, int(c[6]), c[11]))
+        from java import jclass
+        bridge = jclass('com.vruzypro.app.AndroidOcrBridge')
+        result = bridge.recognize(image)
+        data = json.loads(str(result))
+    except Exception as e:
+        raise ValueError('OCR Android gagal: ' + str(e)[:220])
+
+    try:
+        width = int(data.get('width') or 0)
+        words = []
+        for item in data.get('words') or []:
+            text = str(item.get('text') or '').strip()
+            if text:
+                words.append((
+                    float(item.get('x') or 0),
+                    float(item.get('y') or 0),
+                    text
+                ))
+    except (TypeError, ValueError, AttributeError):
+        raise ValueError('Hasil OCR Android tidak valid')
+
+    if width <= 0:
+        raise ValueError('Ukuran gambar tidak terbaca')
+    if not words:
+        raise ValueError(
+            'Teks tidak terbaca. Gunakan screenshot asli yang jelas dan tidak terpotong.'
+        )
     return width, words
+
 
 
 def to_rows(width, words):
@@ -1177,27 +1197,42 @@ def netmon_local_ip():
         return ''
 
 def netmon_gateway():
-    out=netmon_exec(['ip','route','get','8.8.8.8'],3)
-    m=re.search(r'\bvia\s+([\d.]+)',out)
-    if m:
-        return m.group(1)
-    ip=netmon_local_ip()
+    if os.environ.get('VRUZY_ANDROID') == '1':
+        info = netmon_android_wifi_info() or {}
+        if info.get('gateway'):
+            return str(info['gateway'])
+
+    out = netmon_exec(['ip', 'route', 'get', '8.8.8.8'], 3)
+    match = re.search(r'\bvia\s+([\d.]+)', out)
+    if match:
+        return match.group(1)
+
+    ip = netmon_local_ip()
     if ip:
         try:
-            parsed=ipaddress.ip_address(ip)
+            parsed = ipaddress.ip_address(ip)
             if parsed.is_private:
-                return ip.rsplit('.',1)[0]+'.1'
+                return ip.rsplit('.', 1)[0] + '.1'
         except ValueError:
             pass
     return ''
 
+
 def netmon_json_command(command):
-    out=netmon_exec([command],5)
-    try:
-        value=json.loads(out)
-        return value if isinstance(value,(dict,list)) else None
-    except (TypeError,ValueError):
+    if os.environ.get('VRUZY_ANDROID') == '1':
+        if command == 'termux-wifi-connectioninfo':
+            return netmon_android_wifi_info()
+        if command == 'termux-wifi-scaninfo':
+            return netmon_android_wifi_scan()
         return None
+
+    out = netmon_exec([command], 5)
+    try:
+        value = json.loads(out)
+        return value if isinstance(value, (dict, list)) else None
+    except (TypeError, ValueError):
+        return None
+
 
 def netmon_ping(host):
     host = netmon_valid_host(host)
@@ -1245,25 +1280,27 @@ def parse_android_wifi_qr(payload):
 def netmon_android_wifi_info():
     try:
         from java import jclass
-        context = globals().get('ANDROID_CONTEXT')
-        if context is None:
+        if globals().get('ANDROID_CONTEXT') is None:
             return None
         bridge = jclass('com.vruzypro.app.WifiBridge')
-        return json.loads(str(bridge.connectionInfo(context)))
+        data = json.loads(str(bridge.connectionInfo()))
+        return data if isinstance(data, dict) else None
     except Exception:
         return None
+
 
 
 def netmon_android_wifi_scan():
     try:
         from java import jclass
-        context = globals().get('ANDROID_CONTEXT')
-        if context is None:
-            return None
+        if globals().get('ANDROID_CONTEXT') is None:
+            return []
         bridge = jclass('com.vruzypro.app.WifiBridge')
-        return json.loads(str(bridge.scanResults(context)))
+        data = json.loads(str(bridge.scanResults()))
+        return data if isinstance(data, list) else []
     except Exception:
-        return None
+        return []
+
 
 def netmon_info_data():
     local=netmon_local_ip()
@@ -1277,7 +1314,7 @@ def netmon_info_data():
         pass
     return {'local_ip':local,'gateway':gw,'public_ip':public,
             'wifi':wifi if isinstance(wifi,dict) else None,
-            'wifi_error':'' if isinstance(wifi,dict) else 'Informasi Wi-Fi memerlukan Termux:API dan izin Android.'}
+            'wifi_error':'' if isinstance(wifi,dict) else 'Detail Wi-Fi memerlukan izin Lokasi dan Layanan Lokasi Android yang aktif.'}
 
 
 # ---------------- Network Analyzer Ultimate helpers ----------------
@@ -2024,135 +2061,101 @@ class Handler(BaseHTTPRequestHandler):
                     host=netmon_valid_host(x.get('host'))
                     return self.send_data(netmon_trace(host))
                 if path == '/api/netmon/speedtest':
-                    # Urutan prioritas di Termux:
-                    # 1) python -m speedtest (paket speedtest-cli / speedtest)
-                    # 2) binary speedtest-cli / speedtest
-                    # 3) fallback HTTP download sederhana (tanpa upload akurat)
-                    commands = []
-                    try:
-                        import importlib.util
-                        if importlib.util.find_spec('speedtest'):
-                            commands.append([sys.executable, '-m', 'speedtest', '--json', '--secure'])
-                    except (ImportError, ValueError):
-                        pass
-                    for name in ('speedtest-cli', 'speedtest'):
-                        binary = shutil.which(name)
-                        if binary:
-                            # Ookla official CLI memakai --format=json; sivel memakai --json
-                            if name == 'speedtest' and binary:
-                                commands.append([binary, '--format=json', '--accept-license', '--accept-gdpr'])
-                            commands.append([binary, '--json', '--secure'])
-                            commands.append([binary, '--json'])
+                    from urllib.request import Request
 
-                    last_error = ''
-                    for command in commands:
-                        out = netmon_exec(command, 120)
-                        if not out or not out.strip():
-                            last_error = 'tidak ada output / timeout'
-                            continue
-                        # Coba parse JSON (bisa ada log di depan/belakang)
-                        json_blob = None
-                        for line in out.splitlines():
-                            line = line.strip()
-                            if line.startswith('{') and '"download"' in line:
-                                json_blob = line
-                                break
-                        if json_blob is None:
-                            m = re.search(r'(\{[^{}]*"download"[^{}]*\})', out, re.S)
-                            if m:
-                                json_blob = m.group(1)
-                        if json_blob:
-                            try:
-                                result = json.loads(json_blob)
-                                # Format sivel (speedtest-cli): download/upload dalam bit/s
-                                # Format Ookla: download/upload sudah dalam byte/s atau punya bandwith
-                                ping = result.get('ping')
-                                if isinstance(ping, dict):
-                                    ping_ms = float(ping.get('latency') or ping.get('jitter') or 0)
-                                else:
-                                    ping_ms = float(ping or 0)
-                                down = result.get('download')
-                                up = result.get('upload')
-                                if isinstance(down, dict):
-                                    # Ookla: bandwidth dalam bytes/s
-                                    down_mbps = float(down.get('bandwidth') or 0) * 8 / 1_000_000
-                                    up_mbps = float((up or {}).get('bandwidth') or 0) * 8 / 1_000_000
-                                else:
-                                    # sivel: bit/s
-                                    down_mbps = float(down or 0) / 1_000_000
-                                    up_mbps = float(up or 0) / 1_000_000
-                                server = result.get('server') or {}
-                                sponsor = server.get('sponsor') or result.get('isp') or '—'
-                                name = server.get('name') or server.get('host') or result.get('server_name') or 'Server otomatis'
-                                return self.send_data({
-                                    'ping_ms': round(ping_ms, 2),
-                                    'download_mbps': round(down_mbps, 2),
-                                    'upload_mbps': round(up_mbps, 2),
-                                    'server': str(name),
-                                    'sponsor': str(sponsor),
-                                    'output': out[:4000],
-                                })
-                            except (ValueError, TypeError, AttributeError, KeyError) as e:
-                                last_error = f'JSON parse: {e}'
-                                continue
-                        # Fallback teks human-readable
-                        vals = {k: re.search(r'(?im)^' + k + r':\s*([0-9.]+)', out) for k in ('Ping', 'Download', 'Upload')}
-                        if any(vals.values()):
-                            parsed = {k: (float(m.group(1)) if m else None) for k, m in vals.items()}
-                            return self.send_data({
-                                'ping_ms': parsed['Ping'],
-                                'download_mbps': parsed['Download'],
-                                'upload_mbps': parsed['Upload'],
-                                'server': 'Server otomatis',
-                                'sponsor': '—',
-                                'output': out[:4000],
-                            })
-                        last_error = out[:300] or 'format tidak dikenali'
+                    headers = {
+                        'User-Agent': 'VruzyPro-Android/1.1',
+                        'Cache-Control': 'no-cache'
+                    }
+                    latencies = []
 
-                    # Fallback sederhana: ukur download HTTP (tanpa upload akurat)
-                    # Berguna saat speedtest-cli gagal total di Termux.
+                    for _ in range(3):
+                        try:
+                            started = time.perf_counter()
+                            request = Request(
+                                'https://speed.cloudflare.com/__down?bytes=1',
+                                headers=headers
+                            )
+                            with urlopen(request, timeout=12) as response:
+                                response.read(1)
+                            latencies.append((time.perf_counter() - started) * 1000)
+                        except Exception:
+                            pass
+
+                    download_mbps = None
+                    upload_mbps = None
+                    messages = []
+
                     try:
-                        test_urls = [
-                            'https://speed.cloudflare.com/__down?bytes=5000000',
-                            'https://proof.ovh.net/files/1Mb.dat',
-                        ]
-                        best_mbps = None
-                        used = None
-                        for url in test_urls:
-                            t0 = time.time()
-                            try:
-                                with urlopen(url, timeout=25) as resp:
-                                    data = resp.read()
-                                elapsed = max(0.001, time.time() - t0)
-                                mbps = (len(data) * 8) / elapsed / 1_000_000
-                                if best_mbps is None or mbps > best_mbps:
-                                    best_mbps = mbps
-                                    used = url
-                            except Exception:
-                                continue
-                        if best_mbps is not None:
-                            # Ping kasar ke 1.1.1.1
-                            ping_ms = netmon_ping('1.1.1.1')
-                            return self.send_data({
-                                'ping_ms': ping_ms,
-                                'download_mbps': round(best_mbps, 2),
-                                'upload_mbps': None,
-                                'server': 'Fallback HTTP',
-                                'sponsor': used or '—',
-                                'output': 'Speedtest CLI gagal (' + (last_error or 'unknown') + '). '
-                                          'Hasil download diukur via HTTP fallback. Upload tidak diukur.\n'
-                                          'Install agar hasil lengkap: pip install speedtest-cli',
-                            })
+                        target = 5_000_000
+                        downloaded = 0
+                        started = time.perf_counter()
+                        request = Request(
+                            'https://speed.cloudflare.com/__down?bytes=' + str(target),
+                            headers=headers
+                        )
+                        with urlopen(request, timeout=40) as response:
+                            while downloaded < target:
+                                chunk = response.read(min(65536, target - downloaded))
+                                if not chunk:
+                                    break
+                                downloaded += len(chunk)
+                        elapsed = max(0.001, time.perf_counter() - started)
+                        if downloaded < 100000:
+                            raise ValueError('Data download terlalu sedikit')
+                        download_mbps = downloaded * 8 / elapsed / 1_000_000
+                        messages.append(
+                            'Download: %.2f MB dalam %.2f detik.'
+                            % (downloaded / 1_000_000, elapsed)
+                        )
                     except Exception as e:
-                        last_error = str(e)
+                        messages.append('Download gagal: ' + str(e)[:160])
 
-                    msg = (
-                        'Speedtest gagal di Termux. '
-                        'Coba: pip install speedtest-cli  lalu jalankan ulang. '
-                        'Detail: ' + (last_error or 'tidak diketahui')
+                    try:
+                        payload = os.urandom(2_000_000)
+                        started = time.perf_counter()
+                        request = Request(
+                            'https://speed.cloudflare.com/__up',
+                            data=payload,
+                            headers=dict(headers, **{'Content-Type': 'application/octet-stream'}),
+                            method='POST'
+                        )
+                        with urlopen(request, timeout=45) as response:
+                            response.read(1024)
+                        elapsed = max(0.001, time.perf_counter() - started)
+                        upload_mbps = len(payload) * 8 / elapsed / 1_000_000
+                        messages.append(
+                            'Upload: 2 MB data acak dalam %.2f detik.' % elapsed
+                        )
+                    except Exception as e:
+                        messages.append(
+                            'Upload gagal pada server tes: ' + str(e)[:160]
+                        )
+
+                    if download_mbps is None and upload_mbps is None:
+                        return self.send_data({
+                            'error': 'Speed test HTTPS tidak dapat menghubungi server tes. '
+                                     + ' '.join(messages)
+                        }, 502)
+
+                    messages.append(
+                        'Server: speed.cloudflare.com. Tanpa speedtest-cli. '
+                        'Upload hanya berisi data acak, bukan data pengguna. '
+                        'Server tes dapat melihat alamat IP perangkat.'
                     )
-                    return self.send_data({'error': msg}, 503)
-                return self.send_data({'error':'Endpoint NetMon tidak ditemukan'},404)
+
+                    return self.send_data({
+                        'ping_ms': round(min(latencies), 2) if latencies else None,
+                        'download_mbps': (
+                            round(download_mbps, 2) if download_mbps is not None else None
+                        ),
+                        'upload_mbps': (
+                            round(upload_mbps, 2) if upload_mbps is not None else None
+                        ),
+                        'server': 'Cloudflare · speed.cloudflare.com',
+                        'sponsor': 'Tes HTTPS langsung',
+                        'output': '\n'.join(messages)
+                    })
             if path == '/api/fiber-link':
                 x=json.loads(self.body(100_000).decode('utf-8'))
                 if not isinstance(x,dict): raise ValueError('Format data tidak valid')
@@ -2436,7 +2439,74 @@ def super_report_rows(start='',end=''):
     sql+=' ORDER BY w.created_at DESC'
     with connect() as db:return [dict(r) for r in db.execute(sql,args)]
 
+
+
+import threading
+
+_SETUP_LOCK = threading.Lock()
+_SETUP_ATTEMPTS = {}
+
+def super_setup_status(self):
+    with connect() as db:
+        count = db.execute('SELECT COUNT(*) FROM super_users').fetchone()[0]
+    return self.send_data({'setup_needed': count == 0})
+
+def super_create_first_admin(self):
+    if os.environ.get('VRUZY_ANDROID') != '1':
+        return self.send_data({'error': 'Setup ini hanya untuk aplikasi Android'}, 403)
+
+    remote = self.client_address[0]
+    now = time.time()
+    attempts = [t for t in _SETUP_ATTEMPTS.get(remote, []) if now - t < 300]
+    if len(attempts) >= 8:
+        return self.send_data({'error': 'Terlalu banyak percobaan. Coba lagi beberapa menit.'}, 429)
+    _SETUP_ATTEMPTS[remote] = attempts + [now]
+
+    try:
+        length = int(self.headers.get('Content-Length', '0'))
+    except ValueError:
+        length = 0
+    if length <= 0 or length > 8192:
+        return self.send_data({'error': 'Data pengaturan tidak valid'}, 400)
+
+    try:
+        x = json.loads(self.rfile.read(length).decode('utf-8'))
+    except (ValueError, UnicodeDecodeError):
+        return self.send_data({'error': 'Data pengaturan tidak valid'}, 400)
+    if not isinstance(x, dict):
+        return self.send_data({'error': 'Data pengaturan tidak valid'}, 400)
+
+    username = str(x.get('username', '')).strip()
+    password = str(x.get('password', ''))
+    password2 = str(x.get('password_confirm', ''))
+
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{3,32}', username):
+        return self.send_data({'error': 'Username 3-32 karakter: huruf, angka, titik, _ atau -'}, 400)
+    if len(password) < 8 or len(password) > 256:
+        return self.send_data({'error': 'Password harus 8-256 karakter'}, 400)
+    if password != password2:
+        return self.send_data({'error': 'Konfirmasi password tidak sama'}, 400)
+
+    with _SETUP_LOCK:
+        with connect() as db:
+            count = db.execute('SELECT COUNT(*) FROM super_users').fetchone()[0]
+            if count != 0:
+                return self.send_data({'error': 'Admin sudah ada. Gunakan login.'}, 409)
+            salt = os.urandom(16)
+            db.execute(
+                "INSERT INTO super_users(username,salt,password_hash,role,created_at) VALUES(?,?,?,?,?)",
+                (username, salt.hex(), super_hash(password, salt), 'admin',
+                 datetime.now().isoformat(timespec='seconds'))
+            )
+            super_audit(db, username, 'FIRST_ADMIN_SETUP',
+                        'Admin pertama dibuat melalui Android')
+
+    _SETUP_ATTEMPTS.pop(remote, None)
+    return self.send_data({'ok': True})
+
 def super_route_get(self,path):
+    if path == '/api/super/setup_status':
+        return super_setup_status(self)
     if path == '/api/super/login':
         return self.send_data({'error':'Gunakan POST untuk login'},405)
     sess=super_user(self)
@@ -2650,6 +2720,8 @@ def super_route_post(self,path):
             records=parse_spk(width,[(y,' '.join(t for _,t in ws)) for y,ws in rows])
         if not records:raise ValueError('Data SPK tidak terbaca. Coba screenshot yang lebih jelas atau gunakan input manual.')
         return self.send_data({'records':records,'count':len(records)})
+    if path == '/api/super/setup':
+        return super_create_first_admin(self)
     x=super_json(self)
     if path == '/api/super/login':
         username=str(x.get('username','')).strip();password=str(x.get('password',''))
@@ -2795,6 +2867,10 @@ def super_allowed(self,path):
     if path.startswith('/api/super/') and self.headers.get('Host') in ALLOWED_HOSTS and self.headers.get('X-RouterManager') == '1':
         if path == '/api/super/login' and self.command == 'POST':
             return True
+        if path == '/api/super/setup_status' and self.command == 'GET':
+            return True
+        if path == '/api/super/setup' and self.command == 'POST':
+            return True
         if super_user(self):
             return True
         self.send_data({'error':'Login Super diperlukan'},401)
@@ -2843,6 +2919,8 @@ def cli_menu():
         input('\n  Tekan Enter untuk kembali...')
 
 def check_termux_deps():
+    if os.environ.get('VRUZY_ANDROID') == '1':
+        return
     """Cek dependensi yang sering hilang di Termux dan tampilkan saran singkat."""
     tips = []
     if not shutil.which('ping'):
