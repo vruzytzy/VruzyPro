@@ -1,69 +1,44 @@
-name: Build APK
-on: [push, workflow_dispatch]
+name: Build VruzyPro APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - android-apk
+
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-java@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.2.1'
-      - name: Pulihkan setup_android.py
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
         run: |
-          for c in $(git log --format=%H -- setup_android.py); do
-            if git show "$c:setup_android.py" > /tmp/s.py 2>/dev/null \
-              && grep -q gradle /tmp/s.py \
-              && python -m py_compile /tmp/s.py 2>/dev/null; then
-              cp /tmp/s.py setup_android.py
-              echo "Dipakai versi commit $c"
-              exit 0
-            fi
-          done
-          echo "Tidak ada versi yang bisa dipakai"
-          exit 1
-      - name: Susun project Android
-        run: python setup_android.py
-      - name: Kunci versi ReportLab dan Pillow
-        run: |
-          python - <<'EOF'
-          import pathlib, re, sys
-          G = r'^([ \t]*)install([ \t(]+)(["\'])'
-          found = False
-          for f in pathlib.Path('.').rglob('*'):
-              if not f.is_file():
-                  continue
-              if f.match('*.gradle') or f.match('*.gradle.kts'):
-                  drop = G + r'pillow\b.*\n'
-                  pat = G + r'reportlab\b[^"\'\n]*["\'](\)?)'
-                  new = r'\1install\2\3reportlab==4.2.5\3\4' '\n' r'\1install\2\3pillow==9.2.0\3\4'
-              elif f.match('requirements*.txt'):
-                  drop = r'^pillow\b.*\n?'
-                  pat = r'^reportlab\b.*'
-                  new = 'reportlab==4.2.5\npillow==9.2.0'
-              else:
-                  continue
-              text = f.read_text()
-              if not re.search(pat, text, re.M | re.I):
-                  continue
-              text = re.sub(drop, '', text, flags=re.M | re.I)
-              f.write_text(re.sub(pat, new, text, flags=re.M | re.I))
-              print('Diubah:', f)
-              found = True
-          if not found:
-              sys.exit('Baris reportlab tidak ditemukan')
-          EOF
+          sdkmanager "platforms;android-35" \
+                     "build-tools;35.0.0" \
+                     "ndk;27.0.12077973"
+
       - name: Build APK
-        run: gradle assembleDebug
-      - uses: actions/upload-artifact@v4
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
         with:
           name: VruzyPro-APK
-          path: app/build/outputs/apk/debug/*.apk
+          path: app/build/outputs/apk/debug/app-debug.apk
