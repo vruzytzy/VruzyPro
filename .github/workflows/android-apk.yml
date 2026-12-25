@@ -24,10 +24,11 @@ jobs:
 
       - name: Build APK
         run: |
+          cd VruzyPro_Android
           gradle --no-daemon assembleDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: VruzyPro-APK
-          path: app/build/outputs/apk/debug/*.apk
+          path: VruzyPro_Android/app/build/outputs/apk/debug/*.apk
