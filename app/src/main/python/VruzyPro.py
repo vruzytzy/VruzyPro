@@ -406,7 +406,8 @@ $('masterClear').onclick=()=>{['masterCid','masterName','masterPhone','masterAre
 let suOcrRecords=[];
 let suOcrRaw='';
 const suNL=String.fromCharCode(10);
-const suFields=[['id','ID pelanggan / SPK'],['name','Nama pelanggan'],['phone','No. HP'],['address','Alamat'],['area','Area'],['note','Catatan']];
+const suFields=[['spk_no','Nomor SPK (wajib — isi jika kosong)'],['name','Nama pelanggan'],['phone','No. HP'],['address','Alamat'],['area','Area'],['note','Catatan']];
+const suDetailFields=[['id','ID pelanggan'],['name','Nama pelanggan'],['phone','No. HP'],['address','Alamat'],['area','Area'],['note','Catatan']];
 function suOcrRender(){
   const box=$('suOcrReview');
   box.textContent='';
@@ -423,7 +424,8 @@ function suOcrRender(){
     const h=document.createElement('h4');
     h.textContent='Data '+(i+1)+(r.detail?' - Data Pelanggan':' - SPK');
     card.appendChild(h);
-    suFields.forEach(function(f){
+    var flist=r.detail?suDetailFields:suFields;
+    flist.forEach(function(f){
       const lab=document.createElement('label');
       lab.textContent=f[1];
       const inp=document.createElement('input');
@@ -1127,10 +1129,58 @@ def parse_spk(width, lines):
         key = normalize_header(name + address[:20])
         records.append({
             'id': 'SPK-' + hashlib.sha1(key.encode()).hexdigest()[:8].upper(),
+            'spk_no': '',
             'name': name, 'address': address,
             'area': f'{area[1]}, {area[2]}'.title() if area else '',
             'note': f"{kind}: {' '.join(data['Keterangan'])}", 'updated_at': when})
     return records
+
+
+
+def save_spk_to_erpro(rec):
+    spk_no = str(rec.get('spk_no') or rec.get('id') or '').strip()
+    name   = str(rec.get('name')   or '').strip()
+    if not spk_no or not name:
+        raise ValueError('Nomor SPK dan nama pelanggan wajib diisi')
+    phone   = str(rec.get('phone')   or '').strip()
+    addr    = str(rec.get('address') or '').strip()
+    area    = str(rec.get('area')    or '').strip()
+    odc     = str(rec.get('odc')     or '').strip()
+    odp     = str(rec.get('odp')     or '').strip()
+    onu_raw = str(rec.get('onu_raw') or '')
+    sn_m = re.search(
+        r'\b(?:SN|Serial(?: Number)?)\s*[:#=-]?\s*([A-Za-z0-9-]+)',
+        onu_raw, re.I)
+    sn  = sn_m.group(1).strip() if sn_m else ''
+    now = datetime.now().isoformat(timespec='seconds')
+    with connect() as db:
+        rows = db.execute(
+            "SELECT id FROM customers WHERE upper(name)=upper(?)"
+            " AND id NOT LIKE 'SPK-%'", (name,)).fetchall()
+        cust_id = rows[0]['id'] if len(rows) == 1 else ''
+        exists = db.execute(
+            'SELECT id FROM erpro_spk WHERE spk_no=?', (spk_no,)).fetchone()
+        if exists:
+            db.execute(
+                "UPDATE erpro_spk SET"
+                " customer_id=COALESCE(NULLIF(?,''),customer_id),"
+                " customer_name=?,"
+                " phone=COALESCE(NULLIF(?,''),phone),"
+                " address=COALESCE(NULLIF(?,''),address),"
+                " odc=COALESCE(NULLIF(?,''),odc),"
+                " odp=COALESCE(NULLIF(?,''),odp),"
+                " onu_sn=COALESCE(NULLIF(?,''),onu_sn),"
+                " updated_at=? WHERE spk_no=?",
+                (cust_id, name, phone, addr, odc, odp, sn, now, spk_no))
+            return 'diperbarui'
+        db.execute(
+            "INSERT INTO erpro_spk"
+            "(spk_no,customer_id,customer_name,phone,address,area,"
+            " onu_sn,odc,odp,technician,status,created_at,updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (spk_no, cust_id, name, phone, addr, area,
+             sn, odc, odp, '', '', now, now))
+        return 'baru'
 
 
 def save_spk(records):
@@ -2872,11 +2922,18 @@ def super_route_post(self,path):
                 with connect() as db:
                     existed=db.execute('SELECT 1 FROM customers WHERE id=?',(cid,)).fetchone() is not None
                 if is_detail:
+                    with connect() as db:
+                        existed=db.execute(
+                            'SELECT 1 FROM customers WHERE id=?',
+                            (cid,)).fetchone() is not None
                     save_detail(clean)
+                    action='diperbarui' if existed else 'baru'
                 else:
-                    save_spk([clean])
+                    action=save_spk_to_erpro(clean)
                 saved+=1
-                results.append({'no':no,'id':clean['id'],'name':name,'action':'diperbarui' if existed else 'baru'})
+                results.append({'no':no,
+                    'id':clean.get('spk_no') or clean['id'],
+                    'name':clean['name'],'action':action})
             except Exception as e:
                 skipped.append({'no':no,'reason':'gagal disimpan: '+str(e)[:160]})
         with connect() as db:
